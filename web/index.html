@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>Snake ARL — Hybrid AI</title>
+  <link rel="stylesheet" href="/static/style.css"/>
+</head>
+<body>
+
+<h1>SNAKE ARL</h1>
+<p class="subtitle">A* Planner (ignores tail) &nbsp;+&nbsp; Active RL Ensemble &nbsp;+&nbsp; Persistent Knowledge Base</p>
+
+<div class="layout">
+
+  <!-- ── Canvas column ───────────────────────────────────── -->
+  <div class="canvas-col">
+    <canvas id="game" width="480" height="480"></canvas>
+
+    <div class="controls">
+      <button id="btn-start">Start</button>
+      <button id="btn-reset">Reset</button>
+      <button id="btn-mode">Mode: AI</button>
+      <span id="ws-status" class="ws-status disconnected">disconnected</span>
+    </div>
+
+    <p class="hint" id="manual-hint" style="display:none">Arrow keys or WASD &nbsp;·&nbsp; Space to pause</p>
+
+    <div class="legend">
+      <div class="legend-item">
+        <span class="swatch" style="background:#facc15;opacity:0.7"></span>
+        A* (no tail)
+      </div>
+      <div class="legend-item">
+        <span class="swatch" style="background:#60a5fa;opacity:0.4"></span>
+        A* (with tail)
+      </div>
+      <div class="legend-item">
+        <span class="swatch-sq" style="background:#f97316"></span>
+        Overriding A*
+      </div>
+      <div class="legend-item">
+        <span class="swatch-sq" style="background:#22c55e"></span>
+        Following A*
+      </div>
+    </div>
+  </div>
+
+  <!-- ── Stats column ────────────────────────────────────── -->
+  <div class="stats-col">
+
+    <!-- Game -->
+    <div class="panel">
+      <div class="panel-title">Game</div>
+      <div class="stat-row"><span class="stat-label">Score</span>   <span class="stat-val" id="s-score">0</span></div>
+      <div class="stat-row"><span class="stat-label">Speed</span>   <span class="stat-val" id="s-speed">150ms</span></div>
+      <div class="stat-row"><span class="stat-label">Length</span>  <span class="stat-val" id="s-length">3</span></div>
+      <div class="stat-row"><span class="stat-label">Episode</span> <span class="stat-val" id="s-episode">0</span></div>
+    </div>
+
+    <!-- Agent Brain -->
+    <div class="panel">
+      <div class="panel-title">Agent Brain</div>
+      <div class="stat-row"><span class="stat-label">Epsilon</span>     <span class="stat-val yellow" id="s-epsilon">100.0%</span></div>
+      <div class="stat-row"><span class="stat-label">Uncertainty</span> <span class="stat-val" id="s-uncertainty">0.000</span></div>
+      <div class="stat-row"><span class="stat-label">Mode</span>        <span class="stat-val yellow" id="s-mode">random</span></div>
+      <div class="stat-row"><span class="stat-label">A* Override</span> <span class="stat-val orange" id="s-astar">—</span></div>
+      <div class="stat-row"><span class="stat-label">Buffer</span>      <span class="stat-val" id="s-buffer">0</span></div>
+      <div class="stat-row"><span class="stat-label">Loss</span>        <span class="stat-val" id="s-loss">0.0000</span></div>
+    </div>
+
+    <!-- Performance -->
+    <div class="panel">
+      <div class="panel-title">Performance</div>
+      <div class="stat-row"><span class="stat-label">Max Score</span> <span class="stat-val" id="s-max">0</span></div>
+      <div class="stat-row"><span class="stat-label">Avg Score</span> <span class="stat-val" id="s-avg">0</span></div>
+      <div class="stat-row"><span class="stat-label">Episodes</span>  <span class="stat-val" id="s-episodes">0</span></div>
+      <canvas id="score-chart"></canvas>
+    </div>
+
+    <!-- Knowledge Base (Persistent) -->
+    <div class="panel">
+      <div class="panel-title">Knowledge Base · SQLite</div>
+      <div class="stat-row"><span class="stat-label">Total Percepts</span>  <span class="stat-val blue" id="kb-total">0</span></div>
+      <div class="stat-row"><span class="stat-label">Deaths saved</span>    <span class="stat-val red"    id="kb-deaths">0</span></div>
+      <div class="stat-row"><span class="stat-label">Fruit saved</span>     <span class="stat-val yellow" id="kb-fruit">0</span></div>
+      <div class="stat-row"><span class="stat-label">High-σ saved</span>    <span class="stat-val orange" id="kb-uncert">0</span></div>
+      <div class="stat-row"><span class="stat-label">Best ever</span>       <span class="stat-val green"  id="kb-best">0</span></div>
+      <p style="font-size:10px;color:#4b7a4b;margin-top:6px">
+        Stored in <code>snake_kb.db</code> — survives restarts.
+        Warm-starts the agent on next launch.
+      </p>
+    </div>
+
+    <!-- How it works -->
+    <div class="panel">
+      <div class="panel-title">How It Works</div>
+      <p class="explain">
+        <span class="hl-yellow">Yellow path</span>: A* to fruit <em>ignoring</em>
+        the tail — the "blind planner".<br><br>
+        <span class="hl-blue">Blue path</span>: A* with full tail awareness — the
+        safe reference path.<br><br>
+        When the <span class="hl-orange">two ensemble nets disagree</span>
+        (high uncertainty), the agent earns an intrinsic reward to explore — and
+        gradually learns to override the blind A* when it leads into the tail.<br><br>
+        <span class="hl-green">Critical Moments</span> (death, fruit, high-σ) are
+        written to SQLite so future sessions skip the cold-start phase.
+      </p>
+    </div>
+
+  </div><!-- /stats-col -->
+</div><!-- /layout -->
+
+<script src="/static/app.js"></script>
+</body>
+</html>

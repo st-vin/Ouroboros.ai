@@ -1,0 +1,11 @@
+[project]
+name = "snake-arl"
+version = "0.1.0"
+requires-python = ">=3.13"
+description = "Hybrid A* + Active RL Snake — with Persistent Knowledge Base"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "numpy>=2.1.0",
+    "aiofiles>=24.0.0",
+]

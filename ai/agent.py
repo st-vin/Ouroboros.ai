@@ -2,6 +2,9 @@
 from __future__ import annotations
 import numpy as np
 import uuid
+import json
+import time
+from pathlib import Path
 from typing import Optional
 
 from ai.network import NeuralNet
@@ -30,6 +33,8 @@ INTRINSIC_REWARD = 0.3
 
 # Save to KB only at critical moments:
 KB_EVENTS = {"death", "fruit_eaten", "high_uncertainty"}
+CHECKPOINT_PATH = Path("agent_checkpoint.npz")
+CHECKPOINT_SAVE_STEPS = 500
 
 
 class DQNAgent:
@@ -57,8 +62,12 @@ class DQNAgent:
         self.last_action_mode: str = "random"
         self.last_following_astar: bool = False
         self.score_history: list[int] = []
+        self.checkpoint_loaded: bool = False
+        self.last_checkpoint_save_time: float = 0.0
 
         self.session_id: str = str(uuid.uuid4())
+        self._checkpoint_path = CHECKPOINT_PATH
+        self._load_checkpoint()
 
     # ── Warm-start from KB ────────────────────────────────────────────────────
 
@@ -72,6 +81,81 @@ class DQNAgent:
                 next_state=p["next_state"],
                 done=p["done"],
             ))
+
+    def _save_checkpoint(self) -> None:
+        metadata = {
+            "epsilon": float(self.epsilon),
+            "episode": int(self.episode),
+            "steps": int(self.steps),
+            "score_history": [int(s) for s in self.score_history[-50:]],
+            "saved_at": float(time.time()),
+        }
+
+        online_w = self.online.get_weights()
+        online2_w = self.online2.get_weights()
+        target_w = self.target.get_weights()
+        target2_w = self.target2.get_weights()
+
+        tmp_path = self._checkpoint_path.with_suffix(".tmp.npz")
+        np.savez_compressed(
+            tmp_path,
+            meta=np.array([json.dumps(metadata)]),
+            online_W1=online_w["W1"], online_b1=online_w["b1"],
+            online_W2=online_w["W2"], online_b2=online_w["b2"],
+            online_W3=online_w["W3"], online_b3=online_w["b3"],
+            online2_W1=online2_w["W1"], online2_b1=online2_w["b1"],
+            online2_W2=online2_w["W2"], online2_b2=online2_w["b2"],
+            online2_W3=online2_w["W3"], online2_b3=online2_w["b3"],
+            target_W1=target_w["W1"], target_b1=target_w["b1"],
+            target_W2=target_w["W2"], target_b2=target_w["b2"],
+            target_W3=target_w["W3"], target_b3=target_w["b3"],
+            target2_W1=target2_w["W1"], target2_b1=target2_w["b1"],
+            target2_W2=target2_w["W2"], target2_b2=target2_w["b2"],
+            target2_W3=target2_w["W3"], target2_b3=target2_w["b3"],
+        )
+        tmp_path.replace(self._checkpoint_path)
+        self.last_checkpoint_save_time = metadata["saved_at"]
+
+    def _load_checkpoint(self) -> None:
+        if not self._checkpoint_path.exists():
+            return
+        try:
+            ckpt = np.load(self._checkpoint_path, allow_pickle=False)
+            meta_raw = ckpt["meta"][0]
+            meta = json.loads(str(meta_raw))
+
+            self.online.set_weights({
+                "W1": ckpt["online_W1"], "b1": ckpt["online_b1"],
+                "W2": ckpt["online_W2"], "b2": ckpt["online_b2"],
+                "W3": ckpt["online_W3"], "b3": ckpt["online_b3"],
+            })
+            self.online2.set_weights({
+                "W1": ckpt["online2_W1"], "b1": ckpt["online2_b1"],
+                "W2": ckpt["online2_W2"], "b2": ckpt["online2_b2"],
+                "W3": ckpt["online2_W3"], "b3": ckpt["online2_b3"],
+            })
+            self.target.set_weights({
+                "W1": ckpt["target_W1"], "b1": ckpt["target_b1"],
+                "W2": ckpt["target_W2"], "b2": ckpt["target_b2"],
+                "W3": ckpt["target_W3"], "b3": ckpt["target_b3"],
+            })
+            self.target2.set_weights({
+                "W1": ckpt["target2_W1"], "b1": ckpt["target2_b1"],
+                "W2": ckpt["target2_W2"], "b2": ckpt["target2_b2"],
+                "W3": ckpt["target2_W3"], "b3": ckpt["target2_b3"],
+            })
+
+            self.epsilon = float(meta.get("epsilon", EPSILON_START))
+            self.episode = int(meta.get("episode", 0))
+            self.steps = int(meta.get("steps", 0))
+            self.score_history = [int(s) for s in meta.get("score_history", [])][-50:]
+            self.last_checkpoint_save_time = float(meta.get("saved_at", 0.0))
+            self.checkpoint_loaded = True
+        except Exception:
+            self.checkpoint_loaded = False
+
+    def save_checkpoint(self) -> None:
+        self._save_checkpoint()
 
     # ── State encoding (24 features) ─────────────────────────────────────────
 
@@ -136,17 +220,16 @@ class DQNAgent:
     def select_action(self, state: GameState) -> str:
         enc = self.encode_state(state)
         valid = get_valid_directions(state.direction)
-
-        if np.random.random() < self.epsilon:
-            self.last_action_mode = "random"
-            self.last_following_astar = False
-            return np.random.choice(valid)  # type: ignore
-
         q1 = self.online.forward(enc)[0]
         q2 = self.online2.forward(enc)[0]
         uncertainty = self._uncertainty(q1, q2)
         self.last_uncertainty = uncertainty
         avg_q = (q1 + q2) / 2
+
+        if np.random.random() < self.epsilon:
+            self.last_action_mode = "random"
+            self.last_following_astar = False
+            return np.random.choice(valid)  # type: ignore
 
         if uncertainty > UNCERTAINTY_THRESHOLD:
             # High disagreement → intrinsic exploration:
@@ -253,6 +336,9 @@ class DQNAgent:
             self.target.copy_from(self.online)
             self.target2.copy_from(self.online2)
 
+        if self.steps % CHECKPOINT_SAVE_STEPS == 0:
+            self._save_checkpoint()
+
     def _learn(self) -> float:
         batch = self.buffer.sample(BATCH_SIZE)
         states = np.array([e["state"] for e in batch], dtype=np.float32)
@@ -268,32 +354,37 @@ class DQNAgent:
         max_nq = next_q.max(axis=1)
         targets = rewards + GAMMA * max_nq * (1 - dones)
 
-        # Forward (online net 1)
-        h1 = np.maximum(0, states @ self.online.W1.T + self.online.b1)
-        h2 = np.maximum(0, h1 @ self.online.W2.T + self.online.b2)
-        q = h2 @ self.online.W3.T + self.online.b3
+        def train_one(net: NeuralNet) -> float:
+            h1 = np.maximum(0, states @ net.W1.T + net.b1)
+            h2 = np.maximum(0, h1 @ net.W2.T + net.b2)
+            q = h2 @ net.W3.T + net.b3
 
-        batch_idx = np.arange(BATCH_SIZE)
-        errors = np.zeros_like(q)
-        errors[batch_idx, actions] = q[batch_idx, actions] - targets
-        loss = float(np.mean(errors[batch_idx, actions] ** 2))
+            batch_idx = np.arange(BATCH_SIZE)
+            errors = np.zeros_like(q)
+            errors[batch_idx, actions] = q[batch_idx, actions] - targets
+            local_loss = float(np.mean(errors[batch_idx, actions] ** 2))
 
-        # Backprop
-        d_out = errors / BATCH_SIZE
-        dW3 = d_out.T @ h2;    db3 = d_out.sum(axis=0)
-        dh2 = d_out @ self.online.W3;   dh2 *= (h2 > 0)
-        dW2 = dh2.T @ h1;   db2 = dh2.sum(axis=0)
-        dh1 = dh2 @ self.online.W2;   dh1 *= (h1 > 0)
-        dW1 = dh1.T @ states;   db1 = dh1.sum(axis=0)
+            d_out = errors / BATCH_SIZE
+            dW3 = d_out.T @ h2; db3 = d_out.sum(axis=0)
+            dh2 = d_out @ net.W3; dh2 *= (h2 > 0)
+            dW2 = dh2.T @ h1; db2 = dh2.sum(axis=0)
+            dh1 = dh2 @ net.W2; dh1 *= (h1 > 0)
+            dW1 = dh1.T @ states; db1 = dh1.sum(axis=0)
 
-        self.online.update_sgd(
-            {"W1": dW1, "b1": db1, "W2": dW2, "b2": db2, "W3": dW3, "b3": db3}, lr=LR
-        )
-        return loss
+            net.update_sgd(
+                {"W1": dW1, "b1": db1, "W2": dW2, "b2": db2, "W3": dW3, "b3": db3},
+                lr=LR,
+            )
+            return local_loss
+
+        loss1 = train_one(self.online)
+        loss2 = train_one(self.online2)
+        return (loss1 + loss2) / 2
 
     def on_episode_end(self, final_score: int) -> None:
         self.score_history = (self.score_history + [final_score])[-50:]
         self.episode += 1
+        self._save_checkpoint()
 
     def get_stats(self) -> dict:
         kb = get_stats()
@@ -308,4 +399,7 @@ class DQNAgent:
             "kb_total": kb["total"],
             "kb_by_type": kb["by_type"],
             "best_score_ever": kb["best_score_ever"],
+            "checkpoint_loaded": self.checkpoint_loaded,
+            "checkpoint_path": str(self._checkpoint_path),
+            "checkpoint_saved_at": self.last_checkpoint_save_time,
         }

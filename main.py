@@ -4,6 +4,7 @@ import asyncio
 import json
 import sys
 import os
+import logging
 
 # Add project root to path so imports work from anywhere
 sys.path.insert(0, os.path.dirname(__file__))
@@ -18,6 +19,7 @@ from ai.agent import DQNAgent
 from bridge.protocol import serialize
 
 app = FastAPI(title="Snake ARL")
+logger = logging.getLogger(__name__)
 
 # Serve web/ as static files
 app.mount("/static", StaticFiles(directory="web"), name="static")
@@ -31,6 +33,17 @@ def get_agent() -> DQNAgent:
     if _agent is None:
         _agent = DQNAgent()
     return _agent
+
+
+@app.on_event("shutdown")
+def persist_agent_checkpoint() -> None:
+    global _agent
+    if _agent is None:
+        return
+    try:
+        _agent.save_checkpoint()
+    except Exception:
+        logger.exception("Failed to save agent checkpoint during shutdown")
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -68,9 +81,17 @@ class GameSession:
             self.state = create_initial_state()
             self.running = False
         elif t == "mode":
-            self.mode = msg.get("value", "ai")
+            value = msg.get("value")
+            if value not in {"ai", "manual"}:
+                raise ValueError("mode must be 'ai' or 'manual'")
+            self.mode = value
         elif t == "direction":
-            self.pending_dir = msg.get("value")
+            value = msg.get("value")
+            if value not in {"UP", "DOWN", "LEFT", "RIGHT"}:
+                raise ValueError("direction must be one of UP/DOWN/LEFT/RIGHT")
+            self.pending_dir = value
+        else:
+            raise ValueError(f"unknown command type: {t!r}")
 
     def tick(self) -> None:
         if not self.state.alive:
@@ -83,9 +104,13 @@ class GameSession:
 
         prev = self.state
 
-        if self.mode == "manual" and self.pending_dir:
-            action = self.pending_dir
-            self.pending_dir = None
+        if self.mode == "manual":
+            if self.pending_dir:
+                action = self.pending_dir
+                self.pending_dir = None
+            else:
+                # Manual mode should not silently fall back to AI control.
+                action = self.state.direction
         else:
             action = self.agent.select_action(self.state)
 
@@ -125,11 +150,26 @@ async def game_ws(websocket: WebSocket):
         async for raw in websocket.iter_text():
             try:
                 msg = json.loads(raw)
+                if not isinstance(msg, dict):
+                    raise ValueError("message payload must be a JSON object")
                 session.handle_command(msg)
                 # Send immediate state update on non-game-loop commands
                 await websocket.send_text(session.to_json())
+            except json.JSONDecodeError:
+                logger.warning("Invalid JSON message received over websocket")
+                try:
+                    await websocket.send_text(json.dumps({"type": "error", "message": "invalid JSON"}))
+                except Exception:
+                    return
+            except ValueError as exc:
+                logger.warning("Invalid websocket command: %s", exc)
+                try:
+                    await websocket.send_text(json.dumps({"type": "error", "message": str(exc)}))
+                except Exception:
+                    return
             except Exception:
-                pass
+                logger.exception("Unexpected websocket receive-loop error")
+                return
 
     loop_task = asyncio.create_task(game_loop())
     recv_task = asyncio.create_task(receive_loop())
